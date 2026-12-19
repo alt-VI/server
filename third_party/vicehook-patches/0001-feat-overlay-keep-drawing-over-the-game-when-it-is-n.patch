@@ -1,0 +1,349 @@
+From bcb1a294e4e930ba5e0b7d02f11d760d9777e6b1 Mon Sep 17 00:00:00 2001
+From: Benjamin Cortez <51462063+bcortezf@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 14:24:44 -0300
+Subject: [PATCH] feat(overlay): keep drawing over the game when it is not in
+ front, repaint only what changed
+
+---
+ src/overlay.cpp | 235 ++++++++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 198 insertions(+), 37 deletions(-)
+
+diff --git a/src/overlay.cpp b/src/overlay.cpp
+index e8c5f61..7fc08b9 100644
+--- a/src/overlay.cpp
++++ b/src/overlay.cpp
+@@ -13,6 +13,15 @@
+ // window, when it belongs to this process. (It used to pick the biggest window
+ // once at start and show only while that one stayed in front, so a game that
+ // swaps its window, or has a second big one, in full screen never showed it.)
++// When another program is in front (alt-tab, a second monitor) it keeps
++// covering the game's window, no longer topmost but just above the game, so
++// what plugins draw stays on the game and under whatever covers it. A file
++// named overlay-focus-only.txt beside ViceHook.dll brings back hiding it then.
++//
++// A repaint touches only the part of the picture that changed (the boxes of
++// what was drawn before and of what is drawn now), and hands Windows only that
++// part, so a name tag that follows the camera costs a few small rectangles a
++// frame instead of the whole window; text formats are made once per size.
+ // It works in physical pixels (per-monitor DPI), so it lines up on any monitor,
+ // and it logs what it picked, where it was placed and, while hidden, why.
+ #define VICEHOOK_BUILDING
+@@ -22,8 +31,10 @@
+ #include <wincodec.h>
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cstdio>
+ #include <cwchar>
++#include <map>
+ #include <mutex>
+ #include <string>
+ #include <vector>
+@@ -90,26 +101,76 @@ bool ownClass(HWND h) {
+     return wcscmp(cls, L"ConsoleWindowClass") == 0 || wcscmp(cls, L"ViceHookOverlay") == 0;
+ }
+ 
+-// The window to draw over right now: the one in front, if it is one of this process's. While a small window of
+-// ours (a dialog) is in front, the last one stays. Null, with the reason, when nothing of ours is in front.
+-HWND pickTarget(HWND last, Why* why) {
+-    HWND fg = GetForegroundWindow();
+-    if (!fg) { *why = Why::NoForeground; return nullptr; }
++// A window of this process the overlay can cover: there, shown, not minimized, big enough to be the game.
++bool coverable(HWND h) {
++    if (!h || !IsWindow(h) || !IsWindowVisible(h) || IsIconic(h) || ownClass(h)) return false;
+     DWORD pid = 0;
+-    GetWindowThreadProcessId(fg, &pid);
+-    if (pid != GetCurrentProcessId()) { *why = Why::OtherProcess; return nullptr; }
+-    if (ownClass(fg)) { *why = Why::OwnWindow; return nullptr; }
+-    if (!IsWindowVisible(fg)) { *why = Why::Hidden; return nullptr; }
+-    if (IsIconic(fg)) { *why = Why::Minimized; return nullptr; }
++    GetWindowThreadProcessId(h, &pid);
++    if (pid != GetCurrentProcessId()) return false;
+     RECT cr{};
+-    GetClientRect(fg, &cr);
+-    if (cr.right < 320 || cr.bottom < 180) {
+-        if (last && IsWindow(last) && IsWindowVisible(last) && !IsIconic(last)) { *why = Why::Ok; return last; }
+-        *why = Why::Small;
+-        return nullptr;
++    GetClientRect(h, &cr);
++    return cr.right >= 320 && cr.bottom >= 180;
++}
++
++BOOL CALLBACK biggestOwn(HWND h, LPARAM best) {
++    auto* b = reinterpret_cast<std::pair<HWND, long long>*>(best);
++    if (!coverable(h)) return TRUE;
++    RECT cr{};
++    GetClientRect(h, &cr);
++    long long area = static_cast<long long>(cr.right) * cr.bottom;
++    if (area > b->second) *b = {h, area};
++    return TRUE;
++}
++
++bool focusOnly() {
++    static const bool on =
++        GetFileAttributesW((vhDir() + L"\\overlay-focus-only.txt").c_str()) != INVALID_FILE_ATTRIBUTES;
++    return on;
++}
++
++// The window to draw over right now: the one in front, if it is one of this process's (`front` true). While a
++// small window of ours (a dialog) is in front, the last one stays. While another program is in front, the game's
++// window still (the last one, else this process's biggest), with `front` false: the overlay then sits just above
++// it instead of above everything. Null, with the reason, when there is nothing of ours to cover.
++HWND pickTarget(HWND last, Why* why, bool* front) {
++    *front = false;
++    HWND fg = GetForegroundWindow();
++    DWORD pid = 0;
++    if (fg) GetWindowThreadProcessId(fg, &pid);
++    const bool ours = fg && pid == GetCurrentProcessId();
++    if (!fg) *why = Why::NoForeground;
++    else if (!ours) *why = Why::OtherProcess;
++    else if (ownClass(fg)) *why = Why::OwnWindow;
++    else if (!IsWindowVisible(fg)) *why = Why::Hidden;
++    else if (IsIconic(fg)) *why = Why::Minimized;
++    else if (!coverable(fg)) *why = Why::Small;
++    else { *why = Why::Ok; *front = true; return fg; }
++    if (ours && *why == Why::Small && coverable(last)) { *why = Why::Ok; *front = true; return last; }
++    if (focusOnly()) return nullptr;
++    HWND keep = coverable(last) ? last : nullptr;
++    if (!keep) {
++        std::pair<HWND, long long> best{nullptr, 0};
++        EnumWindows(biggestOwn, reinterpret_cast<LPARAM>(&best));
++        keep = best.first;
+     }
++    if (!keep) return nullptr;
++    *front = ours;  // a window of ours we do not cover is in front (the console): still ours, stay on top
+     *why = Why::Ok;
+-    return fg;
++    return keep;
++}
++
++// Where the overlay goes in the window order: above everything while the game is in front; otherwise just above
++// the game's window, so a program in front of the game covers it too.
++void stack(HWND overlay, HWND target, bool front) {
++    const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
++    if (front || (GetWindowLongW(target, GWL_EXSTYLE) & WS_EX_TOPMOST)) {
++        SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, f);
++        return;
++    }
++    if (GetWindowLongW(overlay, GWL_EXSTYLE) & WS_EX_TOPMOST) SetWindowPos(overlay, HWND_NOTOPMOST, 0, 0, 0, 0, f);
++    HWND above = GetWindow(target, GW_HWNDPREV);
++    if (above == overlay) return;  // already right above it
++    SetWindowPos(overlay, above ? above : HWND_TOP, 0, 0, 0, 0, f);
+ }
+ 
+ UINT dpiOf(HWND h) {
+@@ -236,9 +297,94 @@ ID2D1Bitmap* texture(ID2D1RenderTarget* rt, IWICImagingFactory* wic, int id) {
+     return bmp;
+ }
+ 
+-// Paints a draw list on a w x h target (between BeginDraw and EndDraw).
++// Text formats, made once per size and alignment (making one for each text of each repaint cost more than
++// drawing it).
++std::map<std::pair<int, int>, IDWriteTextFormat*> g_formats;
++
++IDWriteTextFormat* format(IDWriteFactory* dw, float px, int align) {
++    auto key = std::make_pair(static_cast<int>(px * 8.f + 0.5f), align);
++    auto it = g_formats.find(key);
++    if (it != g_formats.end()) return it->second;
++    if (g_formats.size() > 96) {
++        for (auto& f : g_formats) f.second->Release();
++        g_formats.clear();
++    }
++    IDWriteTextFormat* fmt = nullptr;
++    if (FAILED(dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
++                                    DWRITE_FONT_STRETCH_NORMAL, key.first / 8.f, L"en-us", &fmt)))
++        return nullptr;
++    fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
++    fmt->SetTextAlignment(align == 1   ? DWRITE_TEXT_ALIGNMENT_CENTER
++                          : align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING
++                                       : DWRITE_TEXT_ALIGNMENT_LEADING);
++    g_formats[key] = fmt;
++    return fmt;
++}
++
++// The pixels an item can touch on a w x h picture, with a margin. Text is measured generously (a full em per
++// character), images without a height take their bitmap's shape, or the rest of the picture if not decoded yet.
++RECT boundsOf(const Item& it, int w, int h) {
++    float l = it.x * w, t = it.y * h, r = l, b = t;
++    if (it.kind == RECT_) {
++        r = (it.x + it.w) * w;
++        b = (it.y + it.h) * h;
++    } else if (it.kind == IMAGE_) {
++        r = l + it.w * w;
++        if (it.h > 0) {
++            b = t + it.h * h;
++        } else {
++            b = static_cast<float>(h);
++            std::lock_guard<std::mutex> lock(g_texLock);
++            if (it.align >= 0 && it.align < static_cast<int>(g_textures.size()) && g_textures[it.align].bitmap) {
++                D2D1_SIZE_F sz = g_textures[it.align].bitmap->GetSize();
++                if (sz.width > 0) b = t + it.w * w * sz.height / sz.width;
++            }
++        }
++    } else {
++        float px = std::max(6.f, it.h * h);
++        float span = px * (static_cast<float>(it.str.size()) + 2.f);
++        if (it.align == 1) { l -= span * 0.5f; r = l + span; }
++        else if (it.align == 2) { l -= span; }
++        else { r = l + span; }
++        b = t + px * 2.f;
++    }
++    if (r < l) std::swap(l, r);
++    if (b < t) std::swap(t, b);
++    RECT out{static_cast<LONG>(std::floor(l)) - 4, static_cast<LONG>(std::floor(t)) - 4,
++             static_cast<LONG>(std::ceil(r)) + 4, static_cast<LONG>(std::ceil(b)) + 4};
++    return out;
++}
++
++// The part of a w x h picture that two draw lists can differ in. `full` when it is most of the picture anyway.
++RECT changedPart(const std::vector<Item>& before, const std::vector<Item>& now, int w, int h, bool* full) {
++    RECT u{w, h, 0, 0};
++    auto add = [&](const std::vector<Item>& list) {
++        for (auto& it : list) {
++            RECT r = boundsOf(it, w, h);
++            u.left = std::min(u.left, r.left);
++            u.top = std::min(u.top, r.top);
++            u.right = std::max(u.right, r.right);
++            u.bottom = std::max(u.bottom, r.bottom);
++        }
++    };
++    add(before);
++    add(now);
++    u.left = std::max<LONG>(u.left, 0);
++    u.top = std::max<LONG>(u.top, 0);
++    u.right = std::min<LONG>(u.right, w);
++    u.bottom = std::min<LONG>(u.bottom, h);
++    if (u.right <= u.left || u.bottom <= u.top) u = RECT{0, 0, std::min(w, 8), std::min(h, 8)};
++    long long area = static_cast<long long>(u.right - u.left) * (u.bottom - u.top);
++    *full = area * 10 > static_cast<long long>(w) * h * 6;
++    if (*full) u = RECT{0, 0, w, h};
++    return u;
++}
++
++// Paints a draw list for a w x h picture (between BeginDraw and EndDraw) on a target that holds the part of it
++// starting at (ox, oy).
+ void paint(ID2D1RenderTarget* rt, IDWriteFactory* dw, IWICImagingFactory* wic, const std::vector<Item>& items, int w,
+-           int h) {
++           int h, int ox, int oy) {
++    rt->SetTransform(D2D1::Matrix3x2F::Translation(static_cast<float>(-ox), static_cast<float>(-oy)));
+     rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+     ID2D1SolidColorBrush* brush = nullptr;
+     rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &brush);
+@@ -259,21 +405,14 @@ void paint(ID2D1RenderTarget* rt, IDWriteFactory* dw, IWICImagingFactory* wic, c
+             rt->FillRectangle(D2D1::RectF(it.x * w, it.y * h, (it.x + it.w) * w, (it.y + it.h) * h), brush);
+             continue;
+         }
+-        IDWriteTextFormat* fmt = nullptr;
+         float px = std::max(6.f, it.h * h);
+-        if (FAILED(dw->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL,
+-                                        DWRITE_FONT_STRETCH_NORMAL, px, L"en-us", &fmt)))
+-            continue;
+-        fmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+-        fmt->SetTextAlignment(it.align == 1   ? DWRITE_TEXT_ALIGNMENT_CENTER
+-                              : it.align == 2 ? DWRITE_TEXT_ALIGNMENT_TRAILING
+-                                              : DWRITE_TEXT_ALIGNMENT_LEADING);
++        IDWriteTextFormat* fmt = format(dw, px, it.align);
++        if (!fmt) continue;
+         float x = it.x * w, y = it.y * h, span = static_cast<float>(w);
+         D2D1_RECT_F box = it.align == 1   ? D2D1::RectF(x - span, y, x + span, y + px * 2)
+                           : it.align == 2 ? D2D1::RectF(x - span, y, x, y + px * 2)
+                                           : D2D1::RectF(x, y, x + span, y + px * 2);
+         rt->DrawText(it.str.c_str(), static_cast<UINT32>(it.str.size()), fmt, box, brush);
+-        fmt->Release();
+     }
+     brush->Release();
+ }
+@@ -319,8 +458,8 @@ DWORD WINAPI overlayThread(void*) {
+     HDC mem = CreateCompatibleDC(nullptr);
+     HBITMAP dib = nullptr;
+     int dibW = 0, dibH = 0;
+-    bool shown = false;
+-    std::vector<Item> items;
++    bool shown = false, front = false;
++    std::vector<Item> items, onScreen;  // the list to show, and the one the picture holds now
+     Why lastWhy = Why::Ok;
+     HWND lastFg = nullptr, placedOn = nullptr;
+     POINT placedAt{-32768, -32768};
+@@ -345,7 +484,8 @@ DWORD WINAPI overlayThread(void*) {
+ 
+         // Which window to cover, decided every time.
+         Why why = Why::NothingToDraw;
+-        HWND want = items.empty() ? nullptr : pickTarget(target, &why);
++        bool wantFront = false;
++        HWND want = items.empty() ? nullptr : pickTarget(target, &why, &wantFront);
+         if (!want) {
+             if (shown) ShowWindow(overlay, SW_HIDE);
+             shown = false;
+@@ -372,6 +512,13 @@ DWORD WINAPI overlayThread(void*) {
+             if (!overlay) { target = nullptr; continue; }
+             target = want;
+         }
++        if (shown && wantFront != front) {
++            stack(overlay, target, wantFront);
++            raisedAt = now;
++            vhLog("overlay: the game is %s, the overlay %s", wantFront ? "in front again" : "no longer in front",
++                  wantFront ? "is on top again" : "stays on it, under the window in front");
++        }
++        front = wantFront;
+ 
+         RECT cr;
+         if (!GetClientRect(target, &cr)) continue;
+@@ -383,9 +530,10 @@ DWORD WINAPI overlayThread(void*) {
+         bool moved = org.x != lastOrg.x || org.y != lastOrg.y || w != dibW || h != dibH;
+         lastOrg = org;
+         if (!dirty && shown && !moved) {
+-            // Keep it above the game: a window made topmost after this one would otherwise cover it.
++            // Keep it above the game: a window made topmost after this one would otherwise cover it (and, with the
++            // game behind another program, keep it right above the game as windows come and go).
+             if (now - raisedAt >= 500) {
+-                SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++                stack(overlay, target, front);
+                 raisedAt = now;
+             }
+             continue;
+@@ -405,16 +553,29 @@ DWORD WINAPI overlayThread(void*) {
+             dibW = w;
+             dibH = h;
+         }
+-        RECT all{0, 0, w, h};
+-        rt->BindDC(mem, &all);
++        // Only the part that changed, unless the picture is new, moved, or was not on screen.
++        bool full = moved || !shown || !dirty;
++        RECT part = full ? RECT{0, 0, w, h} : changedPart(onScreen, items, w, h, &full);
++        if (full) part = RECT{0, 0, w, h};
++        rt->BindDC(mem, &part);
+         rt->BeginDraw();
+-        paint(rt, dw, wic, items, w, h);
++        paint(rt, dw, wic, items, w, h, part.left, part.top);
+         rt->EndDraw();
++        onScreen = items;
+ 
+         POINT src{0, 0};
+         SIZE size{w, h};
+         BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+-        if (!UpdateLayeredWindow(overlay, nullptr, &org, &size, mem, &src, 0, &blend, ULW_ALPHA)) {
++        UPDATELAYEREDWINDOWINFO info{};
++        info.cbSize = sizeof info;
++        info.pptDst = &org;
++        info.psize = &size;
++        info.hdcSrc = mem;
++        info.pptSrc = &src;
++        info.pblend = &blend;
++        info.dwFlags = ULW_ALPHA;
++        info.prcDirty = full ? nullptr : &part;
++        if (!UpdateLayeredWindowIndirect(overlay, &info)) {
+             vhLog("overlay: UpdateLayeredWindow failed (error %lu), making the window again", static_cast<unsigned long>(GetLastError()));
+             failures++;
+             DestroyWindow(overlay);
+@@ -426,7 +587,7 @@ DWORD WINAPI overlayThread(void*) {
+         failures = 0;
+         if (!shown) {
+             ShowWindow(overlay, SW_SHOWNOACTIVATE);
+-            SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
++            stack(overlay, target, front);
+             raisedAt = now;
+             shown = true;
+             lastWhy = Why::Ok;
+-- 
+2.52.0.windows.1
+

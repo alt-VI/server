@@ -1,0 +1,36 @@
+# Compiled binaries and build artifacts
+/target/
+/vimp-server
+*.exe
+*.dll
+*.pdb
+*.idb
+*.obj
+*.o
+*.a
+*.so
+*.dylib
+
+
+# IDE / editor
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs and runtime data
+*.log
+server-logs/
+client-logs/
+bans.json
+vimp.db
+resources.key
+
+# Resources / data (server-specific runtime state)
+resources/
+server.cfg

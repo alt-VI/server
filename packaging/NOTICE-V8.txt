@@ -1,0 +1,11 @@
+The v8 folder holds V8 13.0.245.25 as pmed/v8-nuget builds it (https://github.com/pmed/v8-nuget, the NuGet
+packages v8-v143-x64 and v8.redist-v143-x64), with the libraries it was built with.
+
+- V8, Copyright the V8 project authors (https://v8.dev): BSD-3-Clause.
+- ICU, Copyright Unicode, Inc. and others: the Unicode License (ICU).
+- zlib, Copyright Jean-loup Gailly and Mark Adler: the zlib License.
+- Abseil, Copyright The Abseil Authors: Apache License 2.0.
+
+The full texts are in LICENSE-Node.js.txt, beside this file: Node.js ships the same projects, under the headings
+"V8, located at deps/v8", "ICU, located at deps/icu-small" and "zlib, located at deps/zlib"; the Apache License
+2.0 is there in full too. The Apache License 2.0 is also at https://www.apache.org/licenses/LICENSE-2.0.

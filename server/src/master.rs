@@ -1,8 +1,11 @@
 //! The heartbeat to the public masterlist: with `sv_master 1` in server.cfg the server tells the masterlist,
-//! about once a minute, that it is up (name, port, players, max players, version, whether it has a password), so the launcher's
-//! Public tab lists it. Off by default, so a private server is never listed by accident.
+//! about once a minute, that it is up and what its public server-list metadata says, so the launcher's list
+//! can show it. Off by default, so a private server is never listed by accident.
 //!
-//! Only those six fields are sent: no user name, path, address or e-mail. The masterlist sees the IP the
+//! Besides the original six fields (name, port, players, max players, version, whether it has a password), it
+//! carries the public metadata the alt:VI launcher's server fetch uses: description, gamemode, map, region,
+//! tags and the fixed `alt-vi` backend. The join password (and its hash) is never sent; `locked` only says
+//! whether one is required. No user name, path, address or e-mail is sent. The masterlist sees the IP the
 //! request comes from, as any server would.
 //!
 //! Std only: Windows' own curl.exe posts the JSON, as the CLI's updater does, on a thread of its own so the
@@ -20,6 +23,117 @@ pub const INTERVAL: Duration = Duration::from_secs(60);
 const MIN_INTERVAL: Duration = Duration::from_secs(15);
 /// Longest name sent; the masterlist would cut it anyway.
 pub const MAX_NAME: usize = 64;
+/// Limits matching the alt:VI masterlist schema for the public metadata fields.
+const MAX_DESCRIPTION: usize = 280;
+const MAX_MAP: usize = 48;
+const MAX_REGION: usize = 48;
+const MAX_GAMEMODE: usize = 48;
+const MAX_TAGS: usize = 12;
+const MAX_TAG: usize = 24;
+/// The protocol family this server implements, sent with every heartbeat.
+pub const BACKEND: &str = "alt-vi";
+
+/// Public server-list metadata from the `sets` convars (never including the password).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublicInfo {
+    /// `sets sv_projectDesc`.
+    pub description: String,
+    /// From `sets gametype` / `sets tags`; defaults to `freeroam`.
+    pub gamemode: String,
+    /// `sets mapname`.
+    pub map: String,
+    /// `sets region`, else the country of `sets locale "en-GB"`.
+    pub region: String,
+    /// `sets tags`, split on commas.
+    pub tags: Vec<String>,
+}
+
+impl Default for PublicInfo {
+    fn default() -> Self {
+        PublicInfo {
+            description: String::new(),
+            gamemode: "freeroam".to_string(),
+            map: String::new(),
+            region: String::new(),
+            tags: Vec::new(),
+        }
+    }
+}
+
+fn clean(s: &str, max: usize) -> String {
+    let filtered: String = s.chars().filter(|c| !c.is_control()).collect();
+    filtered.trim().chars().take(max).collect::<String>().trim_end().to_string()
+}
+
+fn gamemode_of(gametype: &str, tags: &str) -> String {
+    let known = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric()).find_map(|w| match w.to_ascii_lowercase().as_str() {
+            "rp" | "roleplay" => Some("roleplay"),
+            "race" | "races" | "racing" => Some("racing"),
+            "free" | "freeroam" => Some("freeroam"),
+            _ => None,
+        })
+    };
+    let gametype = clean(gametype, MAX_GAMEMODE);
+    match known(&gametype).or_else(|| if gametype.is_empty() { known(tags) } else { None }) {
+        Some(mode) => mode.to_string(),
+        None if gametype.is_empty() => "freeroam".to_string(),
+        None => gametype,
+    }
+}
+
+fn region_from_locale(locale: &str) -> String {
+    let locale = locale.trim();
+    // A bare language ("en") is not a country.
+    if !locale.contains(['-', '_']) {
+        return String::new();
+    }
+    let code = locale.rsplit(['-', '_']).next().unwrap_or("").trim().to_ascii_uppercase();
+    if code.len() != 2 || !code.bytes().all(|c| c.is_ascii_uppercase()) {
+        return String::new();
+    }
+    match code.as_str() {
+        "UK" => "GB".to_string(),
+        _ => code,
+    }
+}
+
+fn region_of(region: &str, locale: &str) -> String {
+    let region = clean(region, MAX_REGION);
+    if region.is_empty() {
+        region_from_locale(locale)
+    } else {
+        region
+    }
+}
+
+fn parse_tags(raw: &str) -> Vec<String> {
+    raw.split(',')
+        .map(|tag| clean(tag, MAX_TAG))
+        .filter(|tag| !tag.is_empty())
+        .take(MAX_TAGS)
+        .collect()
+}
+
+impl PublicInfo {
+    /// Reads the public metadata from the `sets` convars. Case-insensitive keys, like server.cfg convars.
+    pub fn from_vars(vars: &[(String, String)]) -> Self {
+        let var = |name: &str| {
+            vars.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("")
+        };
+        let tags = var("tags");
+        PublicInfo {
+            description: clean(var("sv_projectDesc"), MAX_DESCRIPTION),
+            gamemode: gamemode_of(var("gametype"), tags),
+            map: clean(var("mapname"), MAX_MAP),
+            region: region_of(var("region"), var("locale")),
+            tags: parse_tags(tags),
+        }
+    }
+}
 
 /// What one heartbeat says.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,8 +143,10 @@ pub struct Heartbeat {
     pub players: usize,
     pub max_players: usize,
     pub version: String,
-    /// The server asks for a password (sv_password / --password).
+    /// The server asks for a password (sv_password / --password). The password itself is never sent.
     pub locked: bool,
+    /// Public metadata from `sets` convars.
+    pub public: PublicInfo,
 }
 
 /// The masterlist's answer: `{"ok":true,"verified":bool,"ttl":120}`.
@@ -70,14 +186,21 @@ pub fn clean_name(name: &str) -> String {
 impl Heartbeat {
     /// The POST body. The name is cleaned; players never above max_players.
     pub fn json(&self) -> String {
+        let tags: Vec<String> = self.public.tags.iter().map(|t| esc(t)).collect();
         format!(
-            "{{\"name\":{},\"port\":{},\"players\":{},\"max_players\":{},\"version\":{},\"locked\":{}}}",
+            "{{\"name\":{},\"port\":{},\"players\":{},\"max_players\":{},\"version\":{},\"locked\":{},\"description\":{},\"gamemode\":{},\"map\":{},\"region\":{},\"tags\":[{}],\"backend\":{}}}",
             esc(&clean_name(&self.name)),
             self.port,
             self.players.min(self.max_players),
             self.max_players,
             esc(self.version.trim()),
-            self.locked
+            self.locked,
+            esc(&self.public.description),
+            esc(&self.public.gamemode),
+            esc(&self.public.map),
+            esc(&self.public.region),
+            tags.join(","),
+            esc(BACKEND)
         )
     }
 }
@@ -253,14 +376,22 @@ mod tests {
     use super::*;
 
     fn hb(name: &str) -> Heartbeat {
-        Heartbeat { name: name.into(), port: 30120, players: 3, max_players: 32, version: "0.2.5-beta.4".into(), locked: false }
+        Heartbeat {
+            name: name.into(),
+            port: 30120,
+            players: 3,
+            max_players: 32,
+            version: "0.2.5-beta.4".into(),
+            locked: false,
+            public: PublicInfo::default(),
+        }
     }
 
     #[test]
-    fn body_has_the_six_fields_only() {
+    fn body_has_the_expected_fields() {
         assert_eq!(
             hb("My server").json(),
-            r#"{"name":"My server","port":30120,"players":3,"max_players":32,"version":"0.2.5-beta.4","locked":false}"#
+            r#"{"name":"My server","port":30120,"players":3,"max_players":32,"version":"0.2.5-beta.4","locked":false,"description":"","gamemode":"freeroam","map":"","region":"","tags":[],"backend":"alt-vi"}"#
         );
     }
 
@@ -268,7 +399,68 @@ mod tests {
     fn body_says_locked() {
         let mut h = hb("x");
         h.locked = true;
-        assert!(h.json().ends_with(r#","locked":true}"#));
+        assert!(h.json().contains(r#""locked":true"#));
+    }
+
+    #[test]
+    fn body_carries_public_metadata() {
+        let mut h = hb("x");
+        h.public = PublicInfo::from_vars(&[
+            ("sv_projectDesc".into(), " A \"quoted\" description ".into()),
+            ("tags".into(), "roleplay, English".into()),
+            ("mapname".into(), "Vice City".into()),
+            ("region".into(), "EU".into()),
+        ]);
+        let j = h.json();
+        assert!(j.contains(r#""description":"A \"quoted\" description""#), "{j}");
+        assert!(j.contains(r#""gamemode":"roleplay""#), "{j}");
+        assert!(j.contains(r#""map":"Vice City""#), "{j}");
+        assert!(j.contains(r#""region":"EU""#), "{j}");
+        assert!(j.contains(r#""tags":["roleplay","English"]"#), "{j}");
+        assert!(j.contains(r#""backend":"alt-vi""#), "{j}");
+    }
+
+    #[test]
+    fn public_metadata_is_cleaned_and_bounded() {
+        let mut vars = vec![
+            ("sv_projectDesc".into(), format!("  \u{0001}{}  ", "d".repeat(400))),
+            ("gametype".into(), "Survival".into()),
+            ("tags".into(), "roleplay".into()),
+            ("mapname".into(), format!(" {}", "m".repeat(100))),
+            ("region".into(), "".into()),
+            ("locale".into(), "pt_BR".into()),
+        ];
+        let info = PublicInfo::from_vars(&vars);
+        assert_eq!(info.description.chars().count(), MAX_DESCRIPTION);
+        assert_eq!(info.gamemode, "Survival");
+        assert_eq!(info.map.chars().count(), MAX_MAP);
+        assert_eq!(info.region, "BR");
+        assert_eq!(info.tags, vec!["roleplay"]);
+
+        vars[1] = ("gametype".into(), "".into());
+        vars[2] = ("tags".into(), "roleplay, rp, racing, freeroam, a, b, c, d, e, f, g, h, i".into());
+        let info = PublicInfo::from_vars(&vars);
+        assert_eq!(info.gamemode, "roleplay");
+        assert_eq!(info.tags.len(), MAX_TAGS);
+        assert!(info.tags.iter().all(|t| t.chars().count() <= MAX_TAG));
+        vars[2] = ("tags".into(), "english".into());
+        assert_eq!(PublicInfo::from_vars(&vars).gamemode, "freeroam");
+    }
+
+    #[test]
+    fn password_is_never_in_the_body() {
+        let mut h = hb("x");
+        h.locked = true;
+        h.public = PublicInfo::from_vars(&[
+            ("sv_password".into(), "hunter2".into()),
+            ("sv_projectDesc".into(), "public text".into()),
+        ]);
+        let j = h.json();
+        assert!(!j.contains("hunter2"), "{j}");
+        assert!(!j.contains("sv_password"), "{j}");
+        assert!(!j.contains("\"password\""), "{j}");
+        assert!(j.contains(r#""locked":true"#), "{j}");
+        assert!(j.contains(r#""description":"public text""#), "{j}");
     }
 
     #[test]

@@ -1084,6 +1084,8 @@ fn main() {
     let max = cfg_max;
     let mut public: Vec<(String, String)> = Vec::new();
     let mut rt = load_resources(&opts, &mut core, &mut public);
+    // Public server-list metadata for the heartbeat (never includes the join password).
+    let public_info = vimp_server::master::PublicInfo::from_vars(&public);
     // load_server_icon: the picture the server lists show beside the name.
     // load_server_banner: the wide one a list shows over the server's details.
     let picture = |what: &str, path: Option<&std::path::PathBuf>, max: usize, check: fn(&[u8]) -> Result<(), String>| {
@@ -1240,6 +1242,7 @@ fn main() {
                 max_players: max,
                 version: env!("CARGO_PKG_VERSION").to_string(),
                 locked,
+                public: public_info.clone(),
             });
             if let Some(l) = line {
                 log(&l);

@@ -38,6 +38,9 @@
 # What the server says of itself, under that picture (400 characters at most).
 #sets sv_projectDesc "A short description of your server"
 
+# Map name shown in the launcher's server list.
+#sets mapname "Vice City"
+
 # Where the server is: a two-letter country code (UK, DE, US, BR... or EU). The server list shows its flag.
 #sets region "UK"
 

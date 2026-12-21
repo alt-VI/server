@@ -24,8 +24,8 @@
 # Public list. OFF by default: a private server must not show up in the Public tab by accident.
 # 1 sends a heartbeat to the masterlist so the server appears in everyone's Public tab.
 #set sv_master 0
-# Only to use another masterlist (an http or https URL). Default: https://masterlist.vimp.app/heartbeat
-#set sv_masterUrl "https://masterlist.vimp.app/heartbeat"
+# Only to use another masterlist (an http or https URL). Default: https://masterlist.altvi.dpdns.org/heartbeat
+#set sv_masterUrl "https://masterlist.altvi.dpdns.org/heartbeat"
 
 # The picture the server list shows before the name: a square PNG beside this file, 16 to 256 pixels a side
 # (96x96 is the usual), 64 KiB at most.

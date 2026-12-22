@@ -198,6 +198,9 @@ pub struct Config {
     /// the ones before. Also waits for the next datagram no longer than until the next tick (a tick could be 5 ms
     /// late). 1: one a pass and a 5 ms wait, as before.
     pub recv_batch: usize,
+    /// vimp_hello_port: the UDP port the launcher's Hello handshake reaches the server on (a port different from
+    /// the game port). Default: 15911. Must be open in the firewall for the launcher's join to proceed.
+    pub hello_port: u16,
     /// vimp_min_client_version: the least client version let in. A client that says none in its HELLO (before
     /// 0.2.9-beta.2) is older. The 12-13 test of 0.2.9-beta.1 had a player on 0.2.8 among betas, without their fixes.
     /// vimp-server sets it to its own version unless server.cfg says otherwise ("off": anyone); None here: anyone.
@@ -268,6 +271,7 @@ impl Default for Config {
             relay_instant: true,
             relay_batch_ms: 10,
             recv_batch: 64,
+            hello_port: 15911,
             min_client: None,
             server_keys: true,
             npc_sync: false,
@@ -1639,14 +1643,36 @@ impl Core {
             }
         }
         match (m, id) {
+            // A password preflight: never creates a player or reserves a slot.
+            (Msg::AuthCheck { hash }, _) => {
+                if self.cfg.locked() {
+                    let expected = crate::ident::sha256(self.cfg.password.as_deref().unwrap().as_bytes());
+                    let expected = expected.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                    let ok = !hash.is_empty()
+                        && hash.len() == expected.len()
+                        && hash.iter().all(|c| c.is_ascii_hexdigit())
+                        && String::from_utf8_lossy(&hash).eq_ignore_ascii_case(&expected);
+                    let reason = if ok { "Password Good" } else if hash.is_empty() { "this server needs a password" } else { "wrong password" };
+                    self.send(from, &Msg::AuthReply { ok, reason: reason.into() });
+                } else {
+                    self.send(from, &Msg::AuthReply { ok: true, reason: "No password required".into() });
+                }
+            }
             (Msg::Hello { name, .. }, None) => {
                 // An empty one is none: a client that sends its session number sends a password field always.
                 let pw = Msg::hello_password(b).filter(|p| !p.is_empty());
-                if self.cfg.locked() && pw.as_deref() != self.cfg.password.as_deref() {
-                    let why = if pw.is_some() { "wrong password" } else { "this server needs a password" };
-                    self.log.push(format!("refused {from} ({name}): {why}"));
-                    self.send(from, &Msg::Refuse { reason: why.into() });
-                    return;
+                if self.cfg.locked() {
+                    // Compare SHA-256 hashes: the client sends hex(sha256(password)), we hash sv_password the same way.
+                    let hash = crate::ident::sha256(self.cfg.password.as_deref().unwrap().as_bytes());
+                    let expected = hash.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                    if pw.as_deref() != Some(expected.as_str()) {
+                        let why = if pw.is_some() { "wrong password" } else { "this server needs a password" };
+                        self.log.push(format!("refused {from} ({name}): {why}"));
+                        self.send(from, &Msg::Refuse { reason: why.into() });
+                        return;
+                    }
+                    // Positive, server-authoritative confirmation that the password matched.
+                    self.send(from, &Msg::AuthReply { ok: true, reason: "Password Good".into() });
                 }
                 if self.client_versions.len() > 4096 {
                     self.client_versions.clear();

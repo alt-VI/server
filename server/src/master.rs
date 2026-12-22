@@ -282,7 +282,10 @@ pub(crate) fn curl() -> Command {
 pub fn post(url: &str, hb: &Heartbeat) -> Result<Reply, String> {
     use std::io::Write;
     let mut child = curl()
-        .args(["-sS", "--proto", "=https,http", "--max-time", "15", "-X", "POST"])
+        // Force IPv4: the masterlist records the source address of this request as
+        // the server's public host. Listing IPv4 works for every client (the server
+        // itself binds dual-stack, so direct IPv6 connections still work too).
+        .args(["-4", "-sS", "--proto", "=https,http", "--max-time", "15", "-X", "POST"])
         .args(["-H", "Content-Type: application/json", "--data-binary", "@-", "-w", "\n%{http_code}", "-A"])
         .arg(format!("VI-MP-server/{}", hb.version.trim()))
         .arg(url)

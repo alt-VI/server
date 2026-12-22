@@ -30,12 +30,14 @@ const TEMP_BAN_MINUTES: u64 = 10;
 fn usage() -> ! {
     eprintln!(
         "vimp-server [--bind 127.0.0.1:{DEFAULT_PORT}] [--max 32] [--range 300] [--hz 20] [--name VI:MP] [--spawn x,y,z[,heading]]
-                     [--password P] [--cfg server.cfg] [--resources dir]
+                     [--password P] [--hello-port P] [--cfg server.cfg] [--resources dir]
          --range: metres within which players see each other ({MIN_RANGE} to {MAX_RANGE}; cfg: vimp_range).
          --hz: snapshots a second ({MIN_TICK_HZ} to {MAX_TICK_HZ}; cfg: vimp_tick_hz). Clients send 30 poses a second (fixed since 0.3.3; older clients follow setr vimp_pose_hz).
          --bind 0.0.0.0:{DEFAULT_PORT} accepts players from other PCs (open the UDP port in the firewall).
          --name: what the server list shows. --spawn: where freeroam players start.
          --password: players must give it to join (the server list shows the server as locked).
+         --hello-port: the UDP port the launcher's Hello handshake reaches the server on (a port different from
+         the game port; cfg: vimp_hello_port, default 15911).
          --cfg: a FiveM-style server.cfg (ensure/start, set/setr/sets, exec, sv_hostname, sv_maxclients,
          sv_password, endpoint_add_udp, and VI:MP's vimp_spawn, vimp_pvp, vimp_jacking, vimp_weapon_drops, vimp_relay, vimp_relay_batch_ms, vimp_recv_batch, vimp_min_client_version, vimp_allowed_files, vimp_blocked_files, vimp_client_logs, vimp_server_log, vimp_vehicle_keep, vimp_world, vimp_global_blips, vimp_time, vimp_time_scale, vimp_time_utc_offset, vimp_weather, vimp_weather_cycle, vimp_weather_random, vimp_weather_blend, vimp_db, vimp_db_strict, vimp_server_keys, vimp_js, vimp_js_node, vimp_csharp, vimp_dotnet, vimp_csharp_host and vimp_resources); resources come from
          --resources, else vimp_resources, else the resources folder next to it. Flags win over the cfg.
@@ -72,6 +74,7 @@ fn config() -> (String, Config, Opts) {
     c.min_client = Some(env!("CARGO_PKG_VERSION").to_string());  // vimp_min_client_version server (see below)
     let (mut name, mut max, mut spawn, mut password) = (None, None, None, None);
     let (mut range, mut hz): (Option<f32>, Option<u16>) = (None, None);
+    let mut hello_port: Option<u16> = None;
     let mut a = std::env::args().skip(1);
     while let Some(k) = a.next() {
         let mut v = || a.next().unwrap_or_else(|| usage());
@@ -84,6 +87,7 @@ fn config() -> (String, Config, Opts) {
             "--hz" => hz = Some(v().parse().unwrap_or_else(|_| usage())),
             "--name" => name = Some(v()),
             "--password" => password = Some(v()),
+            "--hello-port" => hello_port = Some(v().parse().unwrap_or_else(|_| usage())),
             "--spawn" => spawn = Some(parse_spawn(&v()).unwrap_or_else(|| usage())),
             _ => usage(),
         }
@@ -304,6 +308,14 @@ fn config() -> (String, Config, Opts) {
                         _ => log(&format!("server.cfg: vimp_recv_batch {v} is not 1 to 1024: keeping {}", c.recv_batch)),
                     }
                 }
+                if let Some(v) = cfg.var("vimp_hello_port").filter(|s| !s.trim().is_empty()) {
+                    if hello_port.is_none() {
+                        match v.trim().parse::<u16>() {
+                            Ok(p) if p > 0 => hello_port = Some(p),
+                            _ => log(&format!("server.cfg: vimp_hello_port {v} is not a valid port; keeping {}", c.hello_port)),
+                        }
+                    }
+                }
                 if let Some(d) = cfg.var("vimp_weapon_drops").filter(|s| !s.trim().is_empty()) {
                     match d.trim().to_ascii_lowercase().as_str() {
                         "on" | "1" | "true" | "yes" => c.weapon_drops = true,
@@ -381,6 +393,9 @@ fn config() -> (String, Config, Opts) {
         if c.set_tick_hz(h) != h {
             log(&format!("tick rate {h} Hz is outside {MIN_TICK_HZ} to {MAX_TICK_HZ}: using {} Hz", c.tick_hz));
         }
+    }
+    if let Some(p) = hello_port {
+        c.hello_port = p;
     }
     (bind.unwrap_or_else(|| format!("127.0.0.1:{DEFAULT_PORT}")), c, o)
 }
@@ -945,6 +960,21 @@ fn main() {
         std::process::exit(1)
     });
     sock.set_read_timeout(Some(Duration::from_millis(5))).expect("read timeout");
+    // Hello handshake socket (a port different from the game port; cfg: vimp_hello_port, CLI: --hello-port):
+    // the launcher sends `Hello` here and the server replies `Hello`, replacing
+    // the timed-out password preflight.
+    let hello_host = bind.rsplit_once(':').map(|(h, _)| h).unwrap_or("0.0.0.0");
+    let hello_bind = format!("{hello_host}:{}", cfg.hello_port);
+    let hello_sock = UdpSocket::bind(&hello_bind).map(|s| {
+        let _ = s.set_nonblocking(true);
+        s
+    }).unwrap_or_else(|e| {
+        eprintln!("cannot bind hello socket {hello_bind}: {e}");
+        std::process::exit(1)
+    });
+    log(&format!(
+        "hello: listening on {hello_bind} (launcher <-> server handshake)"
+    ));
     log(&format!(
         "VI:MP server \"{}\" v{} on {bind} (protocol {VERSION}, {} Hz, range {} m, max {}{})",
         cfg.name,
@@ -1177,6 +1207,13 @@ fn main() {
             // Timeouts, and on Windows the ICMP "port unreachable" of an earlier send
             // (WSAECONNRESET): the peer is gone, the timeout drops it.
             Err(_) => {}
+        }
+        // Hello handshake (port 15911): reply `Hello` to any `Hello` datagram.
+        if let Ok((n, from)) = hello_sock.recv_from(&mut buf) {
+            if &buf[..n] == b"Hello" {
+                let _ = hello_sock.send_to(b"Hello", &from);
+                log(&format!("hello: {} said Hello", from.ip()));
+            }
         }
         let pass_start = Instant::now();
         handle_in(rt.as_mut(), &mut core);

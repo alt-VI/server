@@ -104,6 +104,10 @@ pub const TOKEN_WRAP: u8 = 23;
 pub const SNAPSHOT_QUANT: u8 = 24;
 /// Unreliable, server-controlled global player positions for the optional map blips feature.
 pub const GLOBAL_BLIPS: u8 = 25;
+/// Side-effect-free password check before launching a password-protected server.
+pub const AUTH_CHECK: u8 = 26;
+/// Server's answer to AUTH_CHECK (and a positive confirmation during a protected join).
+pub const AUTH_REPLY: u8 = 27;
 pub const GLOBAL_BLIPS_PER_PACKET: usize = 32;
 pub const GLOBAL_BLIPS_MAX_PLAYERS: usize = 255;
 
@@ -383,6 +387,10 @@ pub enum Msg {
     VoiceAck { seq: u16, heard_by: u16, flags: u8 },
     /// Server to a client that negotiated global blips: a bounded chunk of the current player-position set.
     GlobalBlips { seq: u32, part: u8, parts: u8, players: Vec<(u16, [f32; 3])> },
+    /// Client to server: check a password hash without joining or reserving a slot.
+    AuthCheck { hash: Vec<u8> },
+    /// Server to client: whether the checked password matched (`ok`), with a short reason.
+    AuthReply { ok: bool, reason: String },
 }
 
 /// Is version `a` newer than `b` (16-bit, wrapping)?
@@ -721,6 +729,17 @@ impl Msg {
                 }
                 w.0
             }
+            Msg::AuthCheck { hash } => {
+                let mut w = W::new(AUTH_CHECK);
+                w.bytes(hash);
+                w.0
+            }
+            Msg::AuthReply { ok, reason } => {
+                let mut w = W::new(AUTH_REPLY);
+                w.u8(*ok as u8);
+                w.str(reason);
+                w.0
+            }
         }
     }
 
@@ -799,6 +818,8 @@ impl Msg {
                 }
                 Msg::GlobalBlips { seq, part, parts, players }
             }
+            AUTH_CHECK => Msg::AuthCheck { hash: r.bytes()? },
+            AUTH_REPLY => Msg::AuthReply { ok: r.u8()? != 0, reason: r.str()? },
             _ => return None,
         };
         Some(m)
@@ -2180,6 +2201,9 @@ mod tests {
             Msg::VoiceFrom { from: 2, seq: 3, range: 6.0, data: vec![1, 2, 3] },
             Msg::VoiceAck { seq: 7, heard_by: 3, flags: VA_MUTED },
             Msg::GlobalBlips { seq: 12, part: 0, parts: 1, players: vec![(3, [1.0, 2.0, 3.0]), (7, [-4.0, 0.5, 6.0])] },
+            Msg::AuthCheck { hash: b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_vec() },
+            Msg::AuthReply { ok: true, reason: "Password Good".into() },
+            Msg::AuthReply { ok: false, reason: "wrong password".into() },
         ];
         for m in all {
             assert_eq!(Msg::decode(&m.encode()), Some(m));

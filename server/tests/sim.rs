@@ -165,9 +165,41 @@ fn a_password_server_lets_in_only_who_knows_it() {
     core.on_datagram(addr(2), &vimp_proto::info_request(1), 0);
     let info = vimp_proto::ServerInfo::decode(&core.take_out()[0].1).unwrap();
     assert!(info.locked);
-    core.on_datagram(addr(1), &Msg::hello_with_password("Ana", "0123456789abcdef0123", "hunter2"), 0);
-    assert!(matches!(Msg::decode(&core.take_out()[0].1), Some(Msg::Welcome { .. })));
+    // Clients send hex(sha256(password)) in the HELLO password field.
+    let good = vimp_proto::sha256::hex(&vimp_proto::sha256::sha256(b"hunter2"));
+    core.on_datagram(addr(1), &Msg::hello_with_password("Ana", "0123456789abcdef0123", &good), 0);
+    let out = core.take_out();
+    assert!(out.iter().any(|o| matches!(Msg::decode(&o.1), Some(Msg::AuthReply { ok: true, .. }))));
+    assert!(out.iter().any(|o| matches!(Msg::decode(&o.1), Some(Msg::Welcome { .. }))));
     assert_eq!(core.player_names().len(), 1);
+}
+
+#[test]
+fn password_preflight_checks_without_creating_a_player() {
+    let mut core = Core::new(Config { password: Some("hunter2".into()), ..Config::default() });
+    let good = vimp_proto::sha256::hex(&vimp_proto::sha256::sha256(b"hunter2"));
+    let check = |core: &mut Core, hash: Vec<u8>, from: usize| {
+        core.on_datagram(addr(from), &Msg::AuthCheck { hash }.encode(), 0);
+        let out = core.take_out();
+        assert_eq!(out.len(), 1);
+        match Msg::decode(&out[0].1) {
+            Some(Msg::AuthReply { ok, reason }) => (ok, reason),
+            m => panic!("{m:?}"),
+        }
+    };
+    assert_eq!(check(&mut core, b"wrong".to_vec(), 1), (false, "wrong password".into()));
+    assert_eq!(check(&mut core, Vec::new(), 1), (false, "this server needs a password".into()));
+    assert_eq!(check(&mut core, b"zz".to_vec(), 1), (false, "wrong password".into()));
+    assert_eq!(check(&mut core, good.clone().into_bytes(), 1), (true, "Password Good".into()));
+    assert_eq!(check(&mut core, Vec::new(), 2), (false, "this server needs a password".into()));
+    assert_eq!(check(&mut core, good.into_bytes(), 2), (true, "Password Good".into()));
+    assert!(core.player_names().is_empty());
+    // A public server always answers positively; no password is needed.
+    let mut open = Core::new(Config::default());
+    open.on_datagram(addr(3), &Msg::AuthCheck { hash: b"whatever".to_vec() }.encode(), 0);
+    let out = open.take_out();
+    assert!(matches!(Msg::decode(&out[0].1), Some(Msg::AuthReply { ok: true, .. })));
+    assert!(open.player_names().is_empty());
 }
 
 #[test]

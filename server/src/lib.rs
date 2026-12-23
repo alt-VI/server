@@ -1904,8 +1904,8 @@ impl Core {
         }
     }
 
-    /// Distance rates, always on, players and vehicles alike: a player is sent fewer poses of what is far from it, as
-    /// GTA V's update levels do: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it
+    /// Distance rates, always on, players and vehicles alike: a player is sent fewer poses of what is far from it, in
+    /// update-level tiers: every pose within 50 m, 20 a second to 150 m, 10 to 300 m, 5 past it
     /// (`entities::rate_interval_ms`), but every one of what it aims at. Whether this pose of `net` (taken at `t`)
     /// goes on to player `to`.
     fn rate_goes(&mut self, to: u16, net: u16, _kind: u8, t: u32, pose: &Pose) -> bool {

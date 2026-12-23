@@ -638,7 +638,7 @@ if not IS_SERVER then
 	-- serverMuted, monitor), or nil while voice does not run (no resource uses it, or the player turned it off).
 	function GetVimpVoiceState() return host.voice_state and host.voice_state() or nil end
 
-	-- GTA VI has no IS_PAUSE_MENU_ACTIVE: the client tells it from the game asking to pause (Escape's menu).
+	-- The game has no IS_PAUSE_MENU_ACTIVE: the client tells it from the game asking to pause (Escape's menu).
 	function IsPauseMenuActive() return host.pause_menu and host.pause_menu() or false end
 	function MumbleSetVolumeOverrideByServerId(id, v) voice.overrides[id] = v; changed() end
 	MumbleSetVolumeOverride = function(p, v) MumbleSetVolumeOverrideByServerId(GetPlayerServerId(p), v) end
@@ -781,8 +781,8 @@ if not IS_SERVER then
 		return false
 	end
 
-	-- Entities FiveM makes in one call; GTA VI makes them over a few frames, so these wait (call them from a thread).
-	-- The model is the game's 64-bit key (GET_ENTITY_MODEL of a car shows one), not a GTA V name hash.
+	-- Entities FiveM makes in one call; this game makes them over a few frames, so these wait (call them from a thread).
+	-- The model is the game's 64-bit key (GET_ENTITY_MODEL of a car shows one), not a name hash.
 	function CreateVehicle(model, x, y, z, heading)
 		if type(x) == 'table' or type(x) == 'vector3' then x, y, z, heading = x.x, x.y, x.z, y end
 		local ticket = host.spawn_vehicle(tonumber(model) or 0, x + 0.0, y + 0.0, z + 0.0, (heading or 0.0) + 0.0)
@@ -793,13 +793,13 @@ if not IS_SERVER then
 			Wait(0)
 		end
 	end
-	-- GTA VI keeps weapons as inventory items: `weapon` is the item's hash (joaat of its WEAPONSPEC_* name, or
-	-- that name), not a GTA V weapon hash. Only the player's own ped can be given one; the others see it once
+	-- The game keeps weapons as inventory items: `weapon` is the item's hash (joaat of its WEAPONSPEC_* name, or
+	-- that name), not a plain weapon hash. Only the player's own ped can be given one; the others see it once
 	-- it is in the hand, as any weapon. Returns true, or false and why ("unknown weapon", "refused", "not allowed").
 	function GiveWeaponToPed(ped, weapon, ammo)
 		return host.give_weapon(ped, weapon, math.floor(tonumber(ammo) or 120))
 	end
-	-- The player's own body becomes `model` (a 64-bit key: "0x" + 16 hex digits, or an integer). GTA VI's own
+	-- The player's own body becomes `model` (a 64-bit key: "0x" + 16 hex digits, or an integer). The game's own
 	-- SET_PLAYER_MODEL does nothing in free roam, so the client makes a ped of the model and moves the player
 	-- into it; that takes a few frames. True once asked (false: one is still being made). `player` is always
 	-- the local player. GetPlayerModelChangeState(): 0 none asked yet, 1 being made, 2 done, -1 the last failed.
@@ -807,8 +807,8 @@ if not IS_SERVER then
 		return host.set_player_model(model)
 	end
 	function GetPlayerModelChangeState() return host.player_model_state() end
-	-- What the player wears. GTA VI dresses a ped from items of its item database (clothes, hair, beards...), not
-	-- from GTA V's numbered components. SetPlayerOutfit puts a whole list on the player's own ped: item hashes, as
+	-- What the player wears. The game dresses a ped from items of its item database (clothes, hair, beards...), not
+	-- from numbered components. SetPlayerOutfit puts a whole list on the player's own ped: item hashes, as
 	-- numbers or "0x..." text, at most 64; what is not in the list comes off. Returns true, or false and why
 	-- ("refused", "not available": a client older than this, or a game build it has no dressing path for). The others
 	-- see the change within a second or two, as any change of clothes. GetPlayerOutfit gives what the ped wears now,
@@ -842,7 +842,7 @@ if not IS_SERVER then
 		return g ~= nil, g or 0.0
 	end
 	GetGroundZFor3dCoord = GetGroundZFor_3dCoord
-	-- A model is a 64-bit key in GTA VI; the plain native keeps 32 bits of it.
+	-- A model is a 64-bit key in this game; the plain native keeps 32 bits of it.
 	function GetEntityModel(e) return host.entity_model(e) end
 	-- The joaat of the model's name (the game keeps it beside the 64-bit key), or nil: matches name lists such as
 	-- GetHashKey('dinghy'). Read-only.

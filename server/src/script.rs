@@ -350,7 +350,7 @@ fn lua_error_text(e: &mlua::Error) -> String {
     }
 }
 
-/// GTA's string hash (joaat), lowercased first as the game does.
+/// The game's string hash (joaat), lowercased first as the game does.
 pub fn joaat(s: &str) -> u32 {
     let mut h: u32 = 0;
     for b in s.to_ascii_lowercase().bytes() {
@@ -2301,7 +2301,7 @@ mod tests {
             &[
                 (
                     "fxmanifest.lua",
-                    "fx_version 'cerulean'\ngame 'gta5'\nauthor 'me'\nserver_scripts { 'server.lua' }\nserver_export 'Greet'\n",
+                    "fx_version 'cerulean'\ngame 'altvi'\nauthor 'me'\nserver_scripts { 'server.lua' }\nserver_export 'Greet'\n",
                 ),
                 (
                     "server.lua",
@@ -2404,7 +2404,7 @@ mod tests {
         assert!(has("[consumer] manifest export hello ana 8"), "{p:#?}");
         assert!(has("[consumer] by event 42"), "{p:#?}");
         assert!(has("[consumer] missing false") && has("No such export nothing in resource bridge"), "{p:#?}");
-        assert!(has("[consumer] meta 1 server.lua me gta5 nil"), "{p:#?}");
+        assert!(has("[consumer] meta 1 server.lua me altvi nil"), "{p:#?}");
         assert!(has("[consumer] canceled true"), "{p:#?}");
         assert!(has("[consumer] canceled after false"), "{p:#?}");
         assert!(has("[consumer] timer ran") && !has("timer must not run"), "{p:#?}");

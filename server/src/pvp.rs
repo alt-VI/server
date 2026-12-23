@@ -6,7 +6,7 @@
 //!   - `on` (default): players join PvP-active and may go passive.
 //!   - `teams`: like `on`, and players on the same team (`/team N`, 1..=8; 0 = no team) can't hurt each other.
 //! - A hit is delivered only if both players are active ([`Pvp::may_damage`]).
-//! - Cooldowns, as in GTA Online: after hurting a player you can't go passive for [`PASSIVE_LOCK_MS`]; leaving
+//! - Cooldowns: after hurting a player you can't go passive for [`PASSIVE_LOCK_MS`]; leaving
 //!   passive takes [`ACTIVATE_DELAY_MS`], and you stay passive (can't hurt or be hurt) until it runs out.
 //! - Players use chat commands (`/passive`, `/pvp`, `/team N`, `/pvp status`), which the server takes out of
 //!   the chat and answers with a server chat line.
@@ -19,9 +19,9 @@
 
 use std::collections::HashMap;
 
-/// After hurting a player, this long before you may go passive (GTA Online: 2 min after a kill).
+/// After hurting a player, this long before you may go passive (2 min after a kill).
 pub const PASSIVE_LOCK_MS: u64 = 120_000;
-/// Leaving passive mode takes this long (GTA Online: 30 s, weapons away).
+/// Leaving passive mode takes this long (30 s, weapons away).
 pub const ACTIVATE_DELAY_MS: u64 = 30_000;
 /// Highest team number for `/team N`.
 pub const MAX_TEAM: u8 = 8;

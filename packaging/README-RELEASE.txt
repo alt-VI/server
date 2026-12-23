@@ -1,4 +1,4 @@
-VI:MP @VERSION@ - experimental multiplayer for GTA VI running under larp
+VI:MP @VERSION@ - experimental multiplayer for alt:VI running under larp
 =====================================================================
 
 This is an experimental build. Expect bugs, and back up your saves.
@@ -6,7 +6,7 @@ This is an experimental build. Expect bugs, and back up your saves.
 What you need
 -------------
 - Windows 10 or 11, 64-bit.
-- A working larp setup that already starts GTA VI on your PC (larp folder with bin\larp.exe).
+- A working larp setup that already starts the game on your PC (larp folder with bin\larp.exe).
   larp forks (larp-amd...), VIctory forks (Raptor...) and Darner work too, untested: see docs/RUNTIMES.md
   in the source. VI:MP does not include the game or any of them.
 - Microsoft Edge WebView2 Runtime for the VI:MP window (already part of Windows 10/11).
@@ -115,4 +115,3 @@ UDP 7788 and TCP 7788 forwarded on your router, or a VPN such as Tailscale/ZeroT
 
 VI:MP is free software under the GNU General Public License, version 3 or later (see LICENSE).
 Source code and more: https://github.com/VI-MP/VI-MP
-Not affiliated with Rockstar Games or Take-Two Interactive.

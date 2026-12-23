@@ -82,8 +82,8 @@ Root: HKA; Subkey: "Software\Classes\vimp\DefaultIcon"; ValueType: string; Value
 Root: HKA; Subkey: "Software\Classes\vimp\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\vimp.exe"" ""%1"""
 
 [Icons]
-Name: "{autoprograms}\VI-MP"; Filename: "{app}\vimp.exe"; Comment: "VI:MP: GTA VI multiplayer"
-Name: "{autodesktop}\VI-MP"; Filename: "{app}\vimp.exe"; Comment: "VI:MP: GTA VI multiplayer"; Tasks: desktopicon
+Name: "{autoprograms}\VI-MP"; Filename: "{app}\vimp.exe"; Comment: "VI:MP: alt:VI multiplayer"
+Name: "{autodesktop}\VI-MP"; Filename: "{app}\vimp.exe"; Comment: "VI:MP: alt:VI multiplayer"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\vimp.exe"; Description: "{cm:LaunchProgram,VI:MP}"; Flags: nowait postinstall skipifsilent

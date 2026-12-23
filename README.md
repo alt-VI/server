@@ -1,6 +1,6 @@
 # alt-VI Server
 
-Dedicated VI:MP server for GTA VI multiplayer. A standalone, Linux-native Rust server that binds UDP
+Dedicated VI:MP server for alt:VI multiplayer. A standalone, Linux-native Rust server that binds UDP
 ports and listens for players, built to run on a small VPS.
 
 ## What it is
